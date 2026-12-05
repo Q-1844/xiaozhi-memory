@@ -1,0 +1,60 @@
+name: Xiaozhi MCP Bridge (limited test)
+
+on:
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: "运行时长（分钟），默认 60，可随时在 Actions 页面手动取消"
+        required: true
+        default: "60"
+
+permissions:
+  contents: write
+
+jobs:
+  bridge:
+    name: Connect memory MCP server to Xiaozhi
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run offline tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Start bridge for limited time
+        env:
+          MCP_ENDPOINT: ${{ secrets.XIAOZHI_MCP_ENDPOINT }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_BRANCH: ${{ github.ref_name }}
+          MINUTES: ${{ inputs.minutes }}
+        run: |
+          if [ -z "$MCP_ENDPOINT" ]; then
+            echo "::error::未配置 Secret XIAOZHI_MCP_ENDPOINT"
+            exit 1
+          fi
+          # 接入点与令牌都是凭据：加入掩码，禁止出现在日志中
+          echo "::add-mask::$MCP_ENDPOINT"
+          echo "::add-mask::$GITHUB_TOKEN"
+          echo "启动桥接，时长 ${MINUTES} 分钟（可手动取消）"
+          set +e
+          timeout "${MINUTES}m" python mcp_pipe.py memory_server.py
+          code=$?
+          set -e
+          if [ "$code" -eq 124 ]; then
+            echo "已到达设定时长，正常结束"
+            exit 0
+          fi
+          exit "$code"
