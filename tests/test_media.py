@@ -79,11 +79,12 @@ class McpIntegrationTests(unittest.TestCase):
                 async with ClientSession(reader, writer) as session:
                     await session.initialize()
                     tools = {tool.name: tool.inputSchema for tool in (await session.list_tools()).tools}
-                    self.assertEqual(set(tools), {"find_media", "save_memory", "read_memory", "list_memories"})
+                    self.assertEqual(set(tools), {"find_media", "find_ai_news", "read_ai_news", "save_memory", "read_memory", "list_memories"})
                     self.assertEqual(set(tools["save_memory"]["required"]), {"title", "content"})
                     self.assertEqual(tools["read_memory"]["required"], ["memory_id"])
                     self.assertEqual(tools["find_media"]["properties"]["kind"]["enum"],
                                      ["all", "image", "audio"])
+                    self.assertEqual(tools["read_ai_news"]["required"], ["result_set_id", "position"])
                     found = await session.call_tool("find_media", {"query": "测试图", "kind": "image"})
                     self.assertFalse(found.isError)
                     payload = json.loads(found.content[0].text)

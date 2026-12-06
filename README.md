@@ -1,7 +1,7 @@
 # xiaozhi-memory
 
 把小智（xiaozhi.me）当作语音入口，把 GitHub 仓库的 `memories/` 目录当作外部记忆库。
-V0.3 在原有语音记忆服务中加入媒体检索，并提供征辰 1.54 寸板的图片与音乐固件候选。
+V0.3 在原有语音记忆服务中加入媒体检索，并提供征辰 1.54 寸板的图片与音乐固件候选。AIHOT 新闻通过现有 MCP 桥查询。
 
 - 所有者：Q-1844
 - 仓库类型：**公开测试仓库**，只保存非隐私测试内容
@@ -17,8 +17,16 @@ V0.3 在原有语音记忆服务中加入媒体检索，并提供征辰 1.54 寸
 | `list_memories` | 无 | 返回记录编号、标题、创建时间（倒序，默认最多 20 条） |
 | `read_memory` | `memory_id` | 读取指定编号的 Markdown 实际内容 |
 | `find_media` | `query`, `kind`，均可省略 | 按别名、标题或 ID 查找媒体，返回设备参数及预览地址 |
+| `find_ai_news` | `query`, `limit`, `window`, `kind`，均可省略 | 查最近 24 小时精选、最近 7 天的关键词新闻或全站热榜 |
+| `read_ai_news` | `result_set_id`, `position` | 读取原列表指定编号的摘要、时间、来源和链接 |
 
 设备端工具、格式、更新方式和构建见 [V0.3 媒体说明](docs/media-v0.3.md)。
+
+## AIHOT 新闻
+
+桥接在线时，直接对小智说「查一下最近的 AI 新闻」「讲讲刚才第 3 条」或「查一下 Claude 最近一周的消息」。指定热榜时按 AIHOT 的榜单顺序返回。精选不足指定条数时按实际条数回答，关键词默认查最近 7 天。
+
+同一次查询的编号在当前桥接进程内保留 45 分钟。详情包含 AIHOT 摘要、可用的推荐理由和阅读链接，热点可查看事件摘要。查询使用 AIHOT 官方只读 API，无需额外密钥。新闻结果不写入仓库。 [AIHOT 接入说明](https://aihot.news/agent)
 
 ## 安全边界
 
@@ -59,7 +67,7 @@ python mcp_pipe.py memory_server.py
 python -m unittest discover -s tests -v
 ```
 
-测试使用内存假 GitHub（`httpx.MockTransport`），不访问网络、不需要真实凭据。
+单元测试使用模拟数据，无需联网或凭据。GitHub CI 另行验证公开媒体下载以及 AIHOT 的实际查询和按序号读取详情。
 
 ## 目录结构
 

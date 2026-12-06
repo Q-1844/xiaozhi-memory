@@ -23,6 +23,7 @@ from typing import Any
 import httpx
 from mcp.server.fastmcp import FastMCP
 
+from tools.aihot_news import find_ai_news, read_ai_news
 from tools.media_catalog import find_media
 
 logging.basicConfig(level=logging.INFO)
@@ -48,6 +49,8 @@ SENSITIVE_PATTERNS = [
 
 mcp = FastMCP("XiaozhiMemory")
 mcp.tool()(find_media)
+mcp.tool()(find_ai_news)
+mcp.tool()(read_ai_news)
 
 
 class MemoryError_(Exception):

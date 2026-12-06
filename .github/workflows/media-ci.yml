@@ -45,6 +45,9 @@ jobs:
       - name: Verify immutable raw media
         if: github.event_name == 'push' && github.repository == 'Q-1844/xiaozhi-memory'
         run: python scripts/verify_media.py --commit "$GITHUB_SHA"
+      - name: Verify live AIHOT lookup and numbered details
+        if: github.event_name == 'push' && github.repository == 'Q-1844/xiaozhi-memory'
+        run: python -m scripts.smoke_aihot
   firmware:
     runs-on: ubuntu-latest
     timeout-minutes: 35
