@@ -1,4 +1,4 @@
-"""Xiaozhi memory MCP server (stdio).
+"""Xiaozhi memory and media MCP server (stdio).
 
 Exposes three tools that read and write Markdown notes in the `memories/`
 directory of the current GitHub repository through the GitHub Contents API.
@@ -23,6 +23,8 @@ from typing import Any
 import httpx
 from mcp.server.fastmcp import FastMCP
 
+from tools.media_catalog import find_media
+
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("MEMORY_SERVER")
 
@@ -45,6 +47,7 @@ SENSITIVE_PATTERNS = [
 ]
 
 mcp = FastMCP("XiaozhiMemory")
+mcp.tool()(find_media)
 
 
 class MemoryError_(Exception):

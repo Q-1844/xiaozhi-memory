@@ -1,0 +1,376 @@
+diff --git a/main/CMakeLists.txt b/main/CMakeLists.txt
+index a4b8f2b..844c913 100644
+--- a/main/CMakeLists.txt
++++ b/main/CMakeLists.txt
+@@ -261,6 +261,11 @@ if(CONFIG_IDF_TARGET_ESP32)
+                              )
+ endif()
+ 
++if(CONFIG_BOARD_TYPE_ZHENGCHEN_1_54TFT_WIFI)
++    list(APPEND SOURCES "media/media_player.cc" "media/github_launcher.cc")
++    list(APPEND INCLUDE_DIRS "media")
++endif()
++
+ idf_component_register(SRCS ${SOURCES}
+                     EMBED_FILES ${LANG_SOUNDS} ${COMMON_SOUNDS}
+                     INCLUDE_DIRS ${INCLUDE_DIRS}
+diff --git a/main/application.cc b/main/application.cc
+index 3c7dea2..cdead22 100644
+--- a/main/application.cc
++++ b/main/application.cc
+@@ -9,6 +9,10 @@
+ #include "assets/lang_config.h"
+ #include "mcp_server.h"
+ 
++#if CONFIG_BOARD_TYPE_ZHENGCHEN_1_54TFT_WIFI
++#include "media_player.h"
++#endif
++
+ #include <cstring>
+ #include <esp_log.h>
+ #include <cJSON.h>
+@@ -103,6 +107,9 @@ void Application::CheckNewVersion(Ota& ota) {
+         retry_delay = 10; // 重置重试延迟时间
+ 
+         if (ota.HasNewVersion()) {
++#if CONFIG_BOARD_TYPE_ZHENGCHEN_1_54TFT_WIFI
++            ESP_LOGI(TAG, "Media candidate: automatic firmware installation is disabled");
++#else
+             Alert(Lang::Strings::OTA_UPGRADE, Lang::Strings::UPGRADING, "happy", Lang::Sounds::P3_UPGRADE);
+ 
+             vTaskDelay(pdMS_TO_TICKS(3000));
+@@ -139,9 +146,10 @@ void Application::CheckNewVersion(Ota& ota) {
+                 Reboot();
+                 return; // This line will never be reached after reboot
+             }
++#endif
+         }
+ 
+-        // No new version, mark the current version as valid
++        // Mark the current version as valid
+         ota.MarkCurrentVersionValid();
+         if (!ota.HasActivationCode() && !ota.HasActivationChallenge()) {
+             xEventGroupSetBits(event_group_, MAIN_EVENT_CHECK_NEW_VERSION_DONE);
+@@ -415,6 +423,12 @@ void Application::Start() {
+             } else if (strcmp(state->valuestring, "stop") == 0) {
+                 Schedule([this]() {
+                     if (device_state_ == kDeviceStateSpeaking) {
++#if CONFIG_BOARD_TYPE_ZHENGCHEN_1_54TFT_WIFI
++                        if (LocalMedia::AudioRequested()) {
++                            SetDeviceState(kDeviceStateIdle);
++                            return;
++                        }
++#endif
+                         if (listening_mode_ == kListeningModeManualStop) {
+                             SetDeviceState(kDeviceStateIdle);
+                         } else {
+@@ -546,6 +560,9 @@ void Application::MainEventLoop() {
+             MAIN_EVENT_VAD_CHANGE |
+             MAIN_EVENT_ERROR, pdTRUE, pdFALSE, portMAX_DELAY);
+         if (bits & MAIN_EVENT_ERROR) {
++#if CONFIG_BOARD_TYPE_ZHENGCHEN_1_54TFT_WIFI
++            LocalMedia::Interrupt();
++#endif
+             SetDeviceState(kDeviceStateIdle);
+             Alert(Lang::Strings::ERROR, last_error_message_.c_str(), "sad", Lang::Sounds::P3_EXCLAMATION);
+         }
+@@ -581,6 +598,9 @@ void Application::MainEventLoop() {
+ }
+ 
+ void Application::OnWakeWordDetected() {
++#if CONFIG_BOARD_TYPE_ZHENGCHEN_1_54TFT_WIFI
++    LocalMedia::Interrupt();
++#endif
+     if (!protocol_) {
+         return;
+     }
+@@ -636,6 +656,9 @@ void Application::SetDeviceState(DeviceState state) {
+     
+     clock_ticks_ = 0;
+     auto previous_state = device_state_;
++#if CONFIG_BOARD_TYPE_ZHENGCHEN_1_54TFT_WIFI
++    if (previous_state == kDeviceStateIdle) LocalMedia::LeavingIdle();
++#endif
+     device_state_ = state;
+     ESP_LOGI(TAG, "STATE: %s", STATE_STRINGS[device_state_]);
+ 
+@@ -718,6 +741,9 @@ void Application::WakeWordInvoke(const std::string& wake_word) {
+ }
+ 
+ bool Application::CanEnterSleepMode() {
++#if CONFIG_BOARD_TYPE_ZHENGCHEN_1_54TFT_WIFI
++    if (LocalMedia::Busy()) return false;
++#endif
+     if (device_state_ != kDeviceStateIdle) {
+         return false;
+     }
+diff --git a/main/audio/audio_service.cc b/main/audio/audio_service.cc
+index ec6b593..1bee98b 100644
+--- a/main/audio/audio_service.cc
++++ b/main/audio/audio_service.cc
+@@ -1,4 +1,5 @@
+ #include "audio_service.h"
++#include <algorithm>
+ #include <esp_log.h>
+ 
+ #if CONFIG_USE_AUDIO_PROCESSOR
+@@ -275,6 +276,8 @@ void AudioService::AudioOutputTask() {
+ 
+         auto task = std::move(audio_playback_queue_.front());
+         audio_playback_queue_.pop_front();
++        outputting_ = true;
++        if (task->local_media_id) local_media_started_ = true;
+         audio_queue_cv_.notify_all();
+         lock.unlock();
+ 
+@@ -288,10 +291,11 @@ void AudioService::AudioOutputTask() {
+         last_output_time_ = std::chrono::steady_clock::now();
+         debug_statistics_.playback_count++;
+ 
++        lock.lock();
++        outputting_ = false;
+ #if CONFIG_USE_SERVER_AEC
+         /* Record the timestamp for server AEC */
+         if (task->timestamp > 0) {
+-            lock.lock();
+             timestamp_queue_.push_back(task->timestamp);
+         }
+ #endif
+@@ -301,10 +305,12 @@ void AudioService::AudioOutputTask() {
+ }
+ 
+ void AudioService::OpusCodecTask() {
++    std::unique_ptr<OpusDecoderWrapper> local_decoder;
++    uint32_t decoder_media_id = 0;
+     while (true) {
+         std::unique_lock<std::mutex> lock(audio_queue_mutex_);
+-        audio_queue_cv_.wait(lock, [this]() {
+-            return service_stopped_ ||
++        audio_queue_cv_.wait(lock, [this, &decoder_media_id]() {
++            return service_stopped_ || (decoder_media_id && decoder_media_id != local_media_id_) ||
+                 (!audio_encode_queue_.empty() && audio_send_queue_.size() < MAX_SEND_PACKETS_IN_QUEUE) ||
+                 (!audio_decode_queue_.empty() && audio_playback_queue_.size() < MAX_PLAYBACK_TASKS_IN_QUEUE);
+         });
+@@ -312,10 +318,16 @@ void AudioService::OpusCodecTask() {
+             break;
+         }
+ 
++        if (decoder_media_id && decoder_media_id != local_media_id_) {
++            local_decoder.reset();
++            decoder_media_id = 0;
++        }
++
+         /* Decode the audio from decode queue */
+         if (!audio_decode_queue_.empty() && audio_playback_queue_.size() < MAX_PLAYBACK_TASKS_IN_QUEUE) {
+             auto packet = std::move(audio_decode_queue_.front());
+             audio_decode_queue_.pop_front();
++            decoding_ = true;
+             audio_queue_cv_.notify_all();
+             lock.unlock();
+ 
+@@ -323,22 +335,37 @@ void AudioService::OpusCodecTask() {
+             task->type = kAudioTaskTypeDecodeToPlaybackQueue;
+             task->timestamp = packet->timestamp;
+ 
+-            SetDecodeSampleRate(packet->sample_rate, packet->frame_duration);
+-            if (opus_decoder_->Decode(std::move(packet->payload), task->pcm)) {
+-                // Resample if the sample rate is different
+-                if (opus_decoder_->sample_rate() != codec_->output_sample_rate()) {
++            const uint32_t media_id = packet->local_media_id;
++            task->local_media_id = media_id;
++            bool decoded;
++            if (media_id) {
++                if (decoder_media_id != media_id) {
++                    local_decoder = std::make_unique<OpusDecoderWrapper>(codec_->output_sample_rate(), 1, 60);
++                    decoder_media_id = media_id;
++                }
++                decoded = local_decoder->Decode(std::move(packet->payload), task->pcm);
++            } else {
++                local_decoder.reset();
++                decoder_media_id = 0;
++                SetDecodeSampleRate(packet->sample_rate, packet->frame_duration);
++                decoded = opus_decoder_->Decode(std::move(packet->payload), task->pcm);
++                if (decoded && opus_decoder_->sample_rate() != codec_->output_sample_rate()) {
+                     int target_size = output_resampler_.GetOutputSamples(task->pcm.size());
+                     std::vector<int16_t> resampled(target_size);
+                     output_resampler_.Process(task->pcm.data(), task->pcm.size(), resampled.data());
+                     task->pcm = std::move(resampled);
+                 }
+-
+-                lock.lock();
+-                audio_playback_queue_.push_back(std::move(task));
+-                audio_queue_cv_.notify_all();
+-            } else {
+-                ESP_LOGE(TAG, "Failed to decode audio");
+-                lock.lock();
++            }
++            lock.lock();
++            decoding_ = false;
++            if (!media_id || media_id == local_media_id_) {
++                if (decoded) {
++                    audio_playback_queue_.push_back(std::move(task));
++                    audio_queue_cv_.notify_all();
++                } else {
++                    ESP_LOGE(TAG, "Failed to decode audio");
++                    if (media_id) local_media_failed_ = true;
++                }
+             }
+             debug_statistics_.decode_count++;
+         }
+@@ -542,6 +569,58 @@ void AudioService::PlaySound(const std::string_view& sound) {
+     }
+ }
+ 
++uint32_t AudioService::BeginLocalMedia() {
++    std::lock_guard lock(audio_queue_mutex_);
++    if (service_stopped_ || local_media_id_ || decoding_ || outputting_ ||
++        !audio_decode_queue_.empty() || !audio_playback_queue_.empty()) return 0;
++    if (++local_media_sequence_ == 0) ++local_media_sequence_;
++    local_media_failed_ = false;
++    local_media_started_ = false;
++    local_media_id_ = local_media_sequence_;
++    return local_media_id_;
++}
++
++void AudioService::EndLocalMedia(uint32_t id) {
++    std::lock_guard lock(audio_queue_mutex_);
++    if (id != local_media_id_) return;
++    local_media_id_ = 0;
++    std::erase_if(audio_decode_queue_, [id](const auto& packet) {
++        return packet->local_media_id == id;
++    });
++    std::erase_if(audio_playback_queue_, [id](const auto& task) {
++        return task->local_media_id == id;
++    });
++    audio_queue_cv_.notify_all();
++}
++
++bool AudioService::TryQueueLocalMedia(uint32_t id, const uint8_t* data, size_t size) {
++    std::lock_guard lock(audio_queue_mutex_);
++    if (service_stopped_ || id != local_media_id_ || local_media_failed_ ||
++        audio_decode_queue_.size() >= 4) return false;
++    auto packet = std::make_unique<AudioStreamPacket>();
++    packet->local_media_id = id;
++    packet->payload.assign(data, data + size);
++    audio_decode_queue_.push_back(std::move(packet));
++    audio_queue_cv_.notify_all();
++    return true;
++}
++
++bool AudioService::LocalMediaFailed(uint32_t id) {
++    std::lock_guard lock(audio_queue_mutex_);
++    return id != local_media_id_ || local_media_failed_;
++}
++
++bool AudioService::LocalMediaStarted(uint32_t id) {
++    std::lock_guard lock(audio_queue_mutex_);
++    return id == local_media_id_ && local_media_started_;
++}
++
++bool AudioService::IsPlaybackDrained() {
++    std::lock_guard lock(audio_queue_mutex_);
++    return !decoding_ && !outputting_ && audio_decode_queue_.empty() &&
++           audio_playback_queue_.empty();
++}
++
+ bool AudioService::IsIdle() {
+     std::lock_guard<std::mutex> lock(audio_queue_mutex_);
+     return audio_encode_queue_.empty() && audio_decode_queue_.empty() && audio_playback_queue_.empty() && audio_testing_queue_.empty();
+diff --git a/main/audio/audio_service.h b/main/audio/audio_service.h
+index 10d1c67..9427881 100644
+--- a/main/audio/audio_service.h
++++ b/main/audio/audio_service.h
+@@ -69,6 +69,7 @@ struct AudioTask {
+     AudioTaskType type;
+     std::vector<int16_t> pcm;
+     uint32_t timestamp;
++    uint32_t local_media_id = 0;
+ };
+ 
+ struct DebugStatistics {
+@@ -106,6 +107,12 @@ public:
+     void PlaySound(const std::string_view& sound);
+     bool ReadAudioData(std::vector<int16_t>& data, int sample_rate, int samples);
+     void ResetDecoder();
++    uint32_t BeginLocalMedia();
++    void EndLocalMedia(uint32_t id);
++    bool TryQueueLocalMedia(uint32_t id, const uint8_t* data, size_t size);
++    bool LocalMediaFailed(uint32_t id);
++    bool LocalMediaStarted(uint32_t id);
++    bool IsPlaybackDrained();
+ 
+ private:
+     AudioCodec* codec_ = nullptr;
+@@ -134,6 +141,14 @@ private:
+     std::deque<std::unique_ptr<AudioTask>> audio_encode_queue_;
+     std::deque<std::unique_ptr<AudioTask>> audio_playback_queue_;
+ 
++    // Protected by audio_queue_mutex_.
++    uint32_t local_media_sequence_ = 0;
++    uint32_t local_media_id_ = 0;
++    bool local_media_failed_ = false;
++    bool local_media_started_ = false;
++    bool decoding_ = false;
++    bool outputting_ = false;
++
+     // For server AEC
+     std::deque<uint32_t> timestamp_queue_;
+     std::mutex timestamp_mutex_;
+diff --git a/main/boards/zhengchen-1.54tft-wifi/zhengchen-1.54tft-wifi.cc b/main/boards/zhengchen-1.54tft-wifi/zhengchen-1.54tft-wifi.cc
+index 71f1748..e987921 100644
+--- a/main/boards/zhengchen-1.54tft-wifi/zhengchen-1.54tft-wifi.cc
++++ b/main/boards/zhengchen-1.54tft-wifi/zhengchen-1.54tft-wifi.cc
+@@ -9,6 +9,9 @@
+ #include "led/single_led.h"
+ #include "assets/lang_config.h"
+ #include "power_manager.h"
++#include "github_launcher.h"
++#include "mcp_server.h"
++#include "media_player.h"
+ 
+ #include <esp_log.h>
+ #include <esp_lcd_panel_vendor.h>
+@@ -179,6 +182,19 @@ private:
+     }
+ 
+     void InitializeTools() {
++        GitHubLauncher::Init();
++        auto& mcp = McpServer::GetInstance();
++        mcp.AddTool("self.github.start_service",
++            "启动固定的 GitHub Actions 记忆与媒体服务。仅在用户明确要求时调用。",
++            PropertyList(), [](const PropertyList&) -> ReturnValue {
++                return GitHubLauncher::RequestStart();
++            });
++        mcp.AddTool("self.github.get_service_status",
++            "查询 GitHub 工作流状态。运行中仍需另行确认 MCP 工具可用。",
++            PropertyList(), [](const PropertyList&) -> ReturnValue {
++                return GitHubLauncher::RequestStatus();
++            });
++        LocalMedia::RegisterTools();
+     }
+ 
+ public:
+diff --git a/main/idf_component.yml b/main/idf_component.yml
+index 15b2dbe..71131dd 100644
+--- a/main/idf_component.yml
++++ b/main/idf_component.yml
+@@ -30,7 +30,6 @@ dependencies:
+   lvgl/lvgl: ~9.2.2
+   esp_lvgl_port: ~2.6.0
+   espressif/esp_io_expander_tca95xx_16bit: ^2.0.0
+-  espressif2022/image_player: ==1.1.0~1
+   espressif/adc_mic: ^0.2.0
+   espressif/esp_mmap_assets: '>=1.2'
+   txp666/otto-emoji-gif-component: ~1.0.2
+diff --git a/main/protocols/protocol.h b/main/protocols/protocol.h
+index 6c4d6ab..6192c21 100644
+--- a/main/protocols/protocol.h
++++ b/main/protocols/protocol.h
+@@ -12,6 +12,7 @@ struct AudioStreamPacket {
+     int frame_duration = 0;
+     uint32_t timestamp = 0;
+     std::vector<uint8_t> payload;
++    uint32_t local_media_id = 0;
+ };
+ 
+ struct BinaryProtocol2 {

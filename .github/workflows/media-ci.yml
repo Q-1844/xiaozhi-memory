@@ -1,0 +1,66 @@
+name: Xiaozhi V0.3 media checks
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "media/**"
+      - "tools/**"
+      - "tests/**"
+      - "scripts/**"
+      - "firmware/**"
+      - "memory_server.py"
+      - "requirements.txt"
+      - ".github/workflows/media-ci.yml"
+  push:
+    paths:
+      - "media/**"
+      - "tools/**"
+      - "tests/**"
+      - "scripts/**"
+      - "firmware/**"
+      - "memory_server.py"
+      - "requirements.txt"
+      - ".github/workflows/media-ci.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  catalog:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install test tools
+        run: |
+          command -v ffprobe || (sudo apt-get update && sudo apt-get install -y ffmpeg)
+          python -m pip install -r requirements.txt
+      - run: python -m unittest discover -s tests -v
+      - name: Check device file formats on host
+        run: |
+          g++ -std=c++20 -Wall -Wextra -Werror -Ifirmware/overlay firmware/test_media_formats.cc -o "$RUNNER_TEMP/test_media_formats"
+          "$RUNNER_TEMP/test_media_formats" media/audio/sea-dawn.p3
+      - name: Verify immutable raw media
+        if: github.event_name == 'push' && github.repository == 'Q-1844/xiaozhi-memory'
+        run: python scripts/verify_media.py --commit "$GITHUB_SHA"
+  firmware:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    container: espressif/idf:v5.4.2
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build historical board candidate
+        run: |
+          source "$IDF_PATH/export.sh"
+          firmware/build.sh out/firmware
+      - name: Upload firmware and build evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: zhengchen-1-54tft-wifi-v03-candidate
+          path: out/firmware/

@@ -1,0 +1,5 @@
+*.jpg binary
+*.ogg binary
+*.p3 binary
+*.rgb565 binary
+firmware/*.patch whitespace=-blank-at-eol

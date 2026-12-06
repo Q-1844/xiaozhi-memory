@@ -6,3 +6,5 @@ venv/
 *.log
 mcp_config.json
 .DS_Store
+
+out/
