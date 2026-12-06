@@ -4,9 +4,17 @@ on:
   workflow_dispatch:
     inputs:
       minutes:
-        description: "运行时长（分钟），默认 60，可随时在 Actions 页面手动取消"
+        description: "兼容参数：设备端固定传 60，已不再用于限制运行时长"
         required: true
         default: "60"
+      idle_minutes:
+        description: "连续多少分钟没有任何 tools/call 就自动退出（0 表示不限制）"
+        required: false
+        default: "120"
+      max_minutes:
+        description: "最长总运行时长（分钟），到时自动退出（0 表示不限制）"
+        required: false
+        default: "350"
 
 permissions:
   contents: write
@@ -15,7 +23,7 @@ jobs:
   bridge:
     name: Connect memory MCP server to Xiaozhi
     runs-on: ubuntu-latest
-    timeout-minutes: 350
+    timeout-minutes: 360
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -33,13 +41,14 @@ jobs:
       - name: Run offline tests
         run: python -m unittest discover -s tests -v
 
-      - name: Start bridge for limited time
+      - name: Start bridge with idle and max runtime limits
         env:
           MCP_ENDPOINT: ${{ secrets.XIAOZHI_MCP_ENDPOINT }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           GITHUB_BRANCH: ${{ github.ref_name }}
-          MINUTES: ${{ inputs.minutes }}
+          MCP_IDLE_TIMEOUT_MINUTES: ${{ inputs.idle_minutes }}
+          MCP_MAX_RUNTIME_MINUTES: ${{ inputs.max_minutes }}
         run: |
           if [ -z "$MCP_ENDPOINT" ]; then
             echo "::error::未配置 Secret XIAOZHI_MCP_ENDPOINT"
@@ -48,13 +57,5 @@ jobs:
           # 接入点与令牌都是凭据：加入掩码，禁止出现在日志中
           echo "::add-mask::$MCP_ENDPOINT"
           echo "::add-mask::$GITHUB_TOKEN"
-          echo "启动桥接，时长 ${MINUTES} 分钟（可手动取消）"
-          set +e
-          timeout "${MINUTES}m" python mcp_pipe.py memory_server.py
-          code=$?
-          set -e
-          if [ "$code" -eq 124 ]; then
-            echo "已到达设定时长，正常结束"
-            exit 0
-          fi
-          exit "$code"
+          echo "启动桥接：连续 ${MCP_IDLE_TIMEOUT_MINUTES} 分钟无工具调用即退出，最长运行 ${MCP_MAX_RUNTIME_MINUTES} 分钟"
+          python mcp_pipe.py memory_server.py

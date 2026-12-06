@@ -28,6 +28,7 @@ import os
 import signal
 import sys
 import json
+import time
 from dotenv import load_dotenv
 
 # Auto-load environment variables from a .env file if present
@@ -43,6 +44,72 @@ logger = logging.getLogger('MCP_PIPE')
 # Reconnection settings
 INITIAL_BACKOFF = 1  # Initial wait time in seconds
 MAX_BACKOFF = 600  # Maximum wait time in seconds
+
+# Runtime limits (minutes). 0 disables the corresponding limit.
+WATCHDOG_INTERVAL_SECONDS = 30
+
+
+def parse_minutes(name, default=0.0):
+    """Read a minute limit from the environment; invalid/empty values fall back."""
+    raw = os.environ.get(name)
+    if raw is None or str(raw).strip() == "":
+        return float(default)
+    try:
+        value = float(str(raw).strip())
+    except (TypeError, ValueError):
+        logger.warning(f"Invalid {name}={raw!r}, using {default}")
+        return float(default)
+    return value if value > 0 else 0.0
+
+
+IDLE_TIMEOUT_MINUTES = parse_minutes("MCP_IDLE_TIMEOUT_MINUTES", 0)
+MAX_RUNTIME_MINUTES = parse_minutes("MCP_MAX_RUNTIME_MINUTES", 0)
+
+START_TIME = time.monotonic()
+LAST_TOOL_USE = START_TIME
+
+
+def is_tool_call(message):
+    """True when a JSON-RPC message (or batch) contains a tools/call request."""
+    try:
+        payload = json.loads(message)
+    except Exception:
+        return False
+    items = payload if isinstance(payload, list) else [payload]
+    for item in items:
+        if isinstance(item, dict) and item.get("method") == "tools/call":
+            return True
+    return False
+
+
+def mark_tool_use(message):
+    """Reset the idle timer when the message carries a tools/call request."""
+    global LAST_TOOL_USE
+    if is_tool_call(message):
+        LAST_TOOL_USE = time.monotonic()
+        return True
+    return False
+
+
+async def watchdog(target):
+    """Exit cleanly on idle timeout or when the maximum runtime is reached."""
+    if IDLE_TIMEOUT_MINUTES <= 0 and MAX_RUNTIME_MINUTES <= 0:
+        return
+    idle_limit = IDLE_TIMEOUT_MINUTES * 60
+    max_limit = MAX_RUNTIME_MINUTES * 60
+    while True:
+        await asyncio.sleep(WATCHDOG_INTERVAL_SECONDS)
+        now = time.monotonic()
+        if max_limit > 0 and (now - START_TIME) >= max_limit:
+            logger.info(
+                f"[{target}] Maximum runtime of {MAX_RUNTIME_MINUTES} minutes reached, exiting"
+            )
+            os._exit(0)
+        if idle_limit > 0 and (now - LAST_TOOL_USE) >= idle_limit:
+            logger.info(
+                f"[{target}] No tool call for {IDLE_TIMEOUT_MINUTES} minutes, exiting"
+            )
+            os._exit(0)
 
 async def connect_with_retry(uri, target):
     """Connect to WebSocket server with retry mechanism for a given server target."""
@@ -113,6 +180,8 @@ async def pipe_websocket_to_process(websocket, process, target):
             # Read message from WebSocket
             message = await websocket.recv()
             logger.debug(f"[{target}] << {message[:120]}...")
+            if mark_tool_use(message):
+                logger.info(f"[{target}] tools/call received, idle timer reset")
             
             # Write to process stdin (in text mode)
             if isinstance(message, bytes):
@@ -253,6 +322,11 @@ if __name__ == "__main__":
     target_arg = sys.argv[1] if len(sys.argv) >= 2 else None
 
     async def _main():
+        if IDLE_TIMEOUT_MINUTES > 0 or MAX_RUNTIME_MINUTES > 0:
+            logger.info(
+                f"Runtime limits: idle {IDLE_TIMEOUT_MINUTES} min, max {MAX_RUNTIME_MINUTES} min"
+            )
+            asyncio.create_task(watchdog(target_arg or "all"))
         if not target_arg:
             cfg = load_config()
             servers_cfg = (cfg.get("mcpServers") or {})
