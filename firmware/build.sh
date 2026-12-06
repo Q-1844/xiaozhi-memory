@@ -3,6 +3,8 @@ set -euo pipefail
 
 release=b031a829c0890bd05c37474375921ccd7a243a5c
 overlay="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+repo="$(dirname "$overlay")"
+overlay_commit="$(git -c "safe.directory=$repo" -C "$repo" rev-parse --verify HEAD)"
 output="$(mkdir -p "${1:-out/firmware}" && cd "${1:-out/firmware}" && pwd)"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -34,5 +36,5 @@ cp sdkconfig dependencies.lock partitions/v1/16m.csv "$output/"
     python -m esptool --chip esp32s3 image_info xiaozhi-v03-app.bin > image-info.txt
     sha256sum xiaozhi-v03-app.bin > SHA256SUMS
     printf 'upstream=%s\nsdk=ESP-IDF-v5.4.2\nboard=zhengchen-1.54tft-wifi\n' "$release"
-    git -C "$overlay" rev-parse --verify HEAD | sed 's/^/overlay=/'
+    printf 'overlay=%s\n' "$overlay_commit"
 ) > "$output/build-info.txt"
