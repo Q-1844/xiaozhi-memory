@@ -11,8 +11,6 @@ import subprocess
 import tempfile
 import wave
 
-from PIL import Image, ImageOps
-
 ROOT = Path(__file__).resolve().parents[1]
 RATE = 16000
 DURATION = 9.6
@@ -84,6 +82,8 @@ def pack_p3(ogg: bytes) -> bytes:
 
 
 def main() -> None:
+    from PIL import Image, ImageOps
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("image", type=Path, help="Original image or shipped 240px JPEG")
     args = parser.parse_args()

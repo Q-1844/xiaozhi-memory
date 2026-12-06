@@ -20,7 +20,7 @@
 | 海边灯塔 | JPEG，240 × 240，17,742 B | RGB565 小端，115,200 B |
 | 海边晨光 | Ogg Opus，单声道，9.60 秒有效音乐，34,362 B | 16 kHz 单声道 Opus P3，161 个 × 60 ms 帧，34,454 B |
 
-使用 `scripts/generate_demo_media.py` 重建试验素材。脚本从已提交的 JPEG 量化出 RGB565，按原创旋律和和弦合成 PCM，再用 FFmpeg 和 libopus 编码。预览 Ogg 含 Opus 首尾裁剪信息，设备版 P3 的帧时间为 9.66 秒。不同 FFmpeg、libopus 或 Pillow 版本生成的字节可能有差异，脚本会更新真实摘要。
+使用 `scripts/generate_demo_media.py` 重建试验素材。生成环境需要 Pillow 13 和支持 libopus 的 FFmpeg。脚本从已提交的 JPEG 量化出 RGB565，按原创旋律和和弦合成 PCM，再用 FFmpeg 和 libopus 编码。预览 Ogg 含 Opus 首尾裁剪信息，设备版 P3 的帧时间为 9.66 秒。不同 FFmpeg、libopus 或 Pillow 版本生成的字节可能有差异，脚本会更新真实摘要。
 
 以后可在 `media/images/` 或 `media/audio/` 添加符合上述规格的文件，并在 `media/catalog.json` 添加唯一 ID、中文别名、尺寸或时长、字节数及 SHA-256。音频当前上限 12 秒、96 KiB。图像固定 240 × 240。新增兼容资源无需改动设备代码。提交和发布后，下一次启动现有桥接服务时即加载新版索引。用 `python scripts/verify_media.py --commit <已发布提交SHA>` 对 GitHub Raw 实际 GET 的内容做校验。
 
